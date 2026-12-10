@@ -307,3 +307,50 @@ def test_speed_measurement_finds_an_effect_only_when_there_is_one():
     assert records(True).measure_bunts()[0] > 0.3
     found = records(False).measure_bunts()
     assert found is None or found[0] < 0.1
+
+
+def _pitching_plays():
+    """Two games: a reliever comes in mid-7th; one comes back for the 8th."""
+
+    plays = []
+    for game, back in (("G1", True), ("G2", False)):
+        for inning, pitchers in ((7, ("sp", "rp")), (8, ("rp" if back else "cl",))):
+            for pitcher in pitchers:
+                plays.append(Play(Transition(0, 0, 1, 0, 0), plate_appearance=True,
+                                  pitcher=pitcher, game=game, inning=inning, top=True))
+    return plays
+
+
+def test_comebacks_count_who_pitches_the_next_inning():
+    from saikaku.tactics import PitchingRecords
+
+    records = PitchingRecords()
+    for play in _pitching_plays():
+        records.add(play)
+
+    found = records.comebacks()
+    assert found["relief_mid"][7] == [2, 1]
+    assert found["kept"][7] == [2, 1]
+    assert 8 not in found["kept"]  # no 9th inning in the data
+
+
+def test_a_better_reliever_is_worth_more_when_he_may_pitch_next_inning(model, events):
+    comebacks = {"relief_mid": {7: [1000, 500]}, "relief_start": {7: [1000, 200]},
+                 "kept": {7: [1000, 300]}}
+    table = TacticTable(SURE_BUNT.counts, comebacks=comebacks)
+    matchup = Matchup(reliever=ACE)
+
+    with_next = evaluate("継投", state(), model, table, events, matchup)
+    without = evaluate("継投", state(), model, table, events, replace_next(matchup))
+
+    assert table.comeback("relief_mid", 7) == pytest.approx(0.5)
+    assert with_next.next_inning > 0
+    assert with_next.value == pytest.approx(without.value + with_next.next_inning)
+    again = TacticTable.from_json(table.to_json())
+    assert again.comebacks == comebacks
+
+
+def replace_next(matchup):
+    from dataclasses import replace
+
+    return replace(matchup, next_inning=False)

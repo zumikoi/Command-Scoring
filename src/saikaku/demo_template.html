@@ -255,7 +255,7 @@ footer p { margin: 6px 0; }
   </div>
 
   <footer>
-    <p><strong>読み方：</strong>いまの打者から3人目までは、選んだ打者・投手の力で打席の結果を計算します。その先は平均的な打者・投手として扱います。送りバントは「バントを試みた打席」全体の結果で、バント安打や失敗を含みます。走者の足の速さは反映していません。</p>
+    <p><strong>読み方：</strong>いまの打者から3人目までは、選んだ打者・投手の力で打席の結果を計算します。その先はその回の終わりまで、平均的な打者と、いまの投手（継投なら代わった投手）の対戦として計算し、次の回からは平均的な打者・投手として扱います。送りバントは「バントを試みた打席」全体の結果で、バント安打や失敗を含みます。打者・走者の足の速さと、継投で次の回に誰が投げるかは、このデモでは反映していません（試合ノートの採点では反映します）。</p>
     <p><strong>選手の力：</strong>三振・四球・単打・二塁打・三塁打・本塁打の起こりやすさを、リーグ平均との比で表します。打席数が少ない成績はリーグ平均に寄せて見積もります。選手の型はMLBの規定打席級の選手を力量順に並べ、その層の平均を取ったものです。</p>
     <p><strong>相性：</strong>左右の組み合わせ（同じ側か逆か）による差を土台に入れています。打者×投手の対戦成績は、二人の力から予想される結果と比べ、過去のデータで実際に翌年の対戦を当てられた分だけ反映します。三振と四球には相性が見られますが、本塁打と安打にはほとんど見られないため、対戦打率が高くても評価はほぼ動きません。</p>
     <p><strong>ルール：</strong>NPB公式戦に合わせ、12回で同点なら引き分け。引き分けは勝ち0.5として評価します。</p>
@@ -434,9 +434,16 @@ function paOutcomes(o, b, bat, pit, pair = null) {
   return out;
 }
 
+// After the lineup, average batters face the same pitcher until the third out.
 function forward(o, b, lineup, pit, pairs = null) {
   let cur = new Map([[o * 1000 + b * 100, 1]]);
-  for (const bat of lineup) {
+  const order = [...lineup, ...Array(DATA.maxExtraBatters).fill(AVERAGE)];
+  for (const [i, bat] of order.entries()) {
+    if (i >= lineup.length) {
+      let live = 0;
+      for (const [k, p] of cur) if (Math.floor(k / 1000) < 3) live += p;
+      if (live < DATA.unfinished) break;
+    }
     const pair = pairs ? pairs(bat, pit) : null;
     const next = new Map();
     for (const [k, p] of cur) {

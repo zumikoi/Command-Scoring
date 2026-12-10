@@ -113,3 +113,24 @@ def test_walk_off_threat_raises_home_chances(model):
     empty = state(inning=9, half="bottom", outs=2, runners=(False, False, False))
 
     assert model.probability(loaded) > model.probability(empty)
+
+
+@pytest.mark.parametrize("state", [
+    GameState(7, "top", 3, 3, 3),
+    GameState(8, "bottom", 1, 2, 3, (True, False, False)),
+    GameState(11, "bottom", 3, 3, 3),
+])
+def test_an_average_special_half_changes_nothing(model, state):
+    average = model.runs.remaining(0, 0)
+
+    assert model.probability_with_half(state, average) == pytest.approx(model.probability(state))
+
+
+def test_a_shutout_next_time_up_hurts_the_batting_team(model):
+    shutout = (1.0,) + (0.0,) * model.runs.max_runs
+    tied_seventh_over = GameState(7, "top", 3, 3, 3)
+
+    assert model.probability_with_half(tied_seventh_over, shutout) < model.probability(tied_seventh_over) - 0.05
+    # After the 12th nothing is left to play.
+    last = GameState(12, "top", 3, 3, 3)
+    assert model.probability_with_half(last, shutout) == pytest.approx(model.probability(last))

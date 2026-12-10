@@ -13,6 +13,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 from functools import cache
+from typing import Callable, Sequence
 from pathlib import Path
 
 from .runs import RunDistribution, base_index
@@ -165,25 +166,46 @@ class WinProbabilityModel:
     ) -> Outcome:
         """Finish the current half inning from a base-out state, then the game."""
 
+        return self._finish(
+            inning, half, diff, self.runs.remaining(outs, bases), self._after_half
+        )
+
+    def _finish(
+        self,
+        inning: int,
+        half: str,
+        diff: int,
+        runs: Sequence[float],
+        after: Callable[[int, str, int], Outcome],
+    ) -> Outcome:
+        """Score ``runs`` more this half inning, then continue with ``after``."""
+
         walk_off_possible = half == "bottom" and inning >= self.rules.regulation_innings
         total = Outcome(0.0, 0.0)
-        for runs, p in enumerate(self.runs.remaining(outs, bases)):
+        for scored, p in enumerate(runs):
             if p == 0.0:
                 continue
-            new_diff = _clamp(diff + runs if half == "bottom" else diff - runs)
+            new_diff = _clamp(diff + scored if half == "bottom" else diff - scored)
             if walk_off_possible and new_diff > 0:
                 result = _HOME_WINS
             else:
-                result = self._after_half(inning, half, new_diff)
+                result = after(inning, half, new_diff)
             total = total + result.scaled(p)
         return total
 
-    def _after_half(self, inning: int, half: str, diff: int) -> Outcome:
+    def _after_half(
+        self,
+        inning: int,
+        half: str,
+        diff: int,
+        start: Callable[[int, str, int], Outcome] | None = None,
+    ) -> Outcome:
         rules = self.rules
+        start = start or self._start
         if half == "top":
             if inning >= rules.regulation_innings and diff > 0:
                 return _HOME_WINS
-            return self._start(inning, "bottom", diff)
+            return start(inning, "bottom", diff)
         if inning >= rules.regulation_innings:
             if diff > 0:
                 return _HOME_WINS
@@ -191,10 +213,48 @@ class WinProbabilityModel:
                 return _AWAY_WINS
             if inning >= rules.max_innings:
                 return _TIE
-        return self._start(inning + 1, "top", diff)
+        return start(inning + 1, "top", diff)
 
     def _start_of_half(self, inning: int, half: str, diff: int) -> Outcome:
         return self._play_out(inning, half, 0, 0, diff)
+
+    def probability_with_half(self, state: GameState, runs: Sequence[float]) -> float:
+        """Like :meth:`probability`, with one later half inning played differently.
+
+        That half is the next one the team batting in ``state`` bats in, after
+        the opponent's turn; ``runs`` is the distribution of the runs it scores
+        there (index = runs), for instance against a particular pitcher. Every
+        other half inning is league average, as in :meth:`probability`.
+        """
+
+        if state.half == "top":
+            special = (state.inning + 1, "top")
+        else:
+            special = (state.inning + 1, "bottom")
+
+        def start(inning: int, half: str, diff: int) -> Outcome:
+            if (inning, half) == special:
+                return self._finish(inning, half, diff, runs, self._after_half)
+            return self._finish(
+                inning, half, diff, self.runs.remaining(0, 0),
+                lambda i, h, d: self._after_half(i, h, d, start),
+            )
+
+        def after(inning: int, half: str, diff: int) -> Outcome:
+            return self._after_half(inning, half, diff, start)
+
+        diff = _clamp(state.run_diff)
+        if state.outs == 3:
+            result = after(state.inning, state.half, diff)
+        else:
+            result = self._finish(
+                state.inning, state.half, diff,
+                self.runs.remaining(state.outs, base_index(state.runners)), after,
+            )
+        tie_share = self.rules.tie_value * result.tie
+        if state.batting_team_is_home:
+            return result.home_win + tie_share
+        return result.away_win + tie_share
 
 
 def _clamp(diff: int) -> int:

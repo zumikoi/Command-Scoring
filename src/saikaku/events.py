@@ -3,8 +3,10 @@
 Each outcome (strikeout, walk, single and so on) has its own distribution of
 next base-out states, estimated from play-by-play. The league's mix of outcomes
 in a state is then reweighted for the batter and pitcher, and the result is
-pushed forward through the next few batters in the order. Beyond them the
-league-average win-probability model takes over.
+pushed forward through the next few batters in the order, and then through
+league-average batters against the same pitcher until the half inning ends:
+whoever is on the mound pitches the rest of the inning. From the next half
+inning on, the league-average win-probability model takes over.
 
 Only plate appearances are modelled here. Steals, wild pitches and balks
 between pitches are left out, which slightly understates scoring in the
@@ -36,8 +38,13 @@ from .runs import base_index, state_key
 
 DEFAULT_EVENTS = Path(__file__).with_name("data") / "events.json"
 
-#: How many batters a decision is followed through before averages take over.
+#: How many named batters a decision is followed through; after them the
+#: half inning is finished with league-average batters.
 LINEUP_DEPTH = 3
+#: The rest of the half inning stops once this little probability is left.
+UNFINISHED = 1e-9
+#: And after this many further batters at most.
+MAX_EXTRA_BATTERS = 30
 
 #: Player-seasons below these are too noisy to place in a profile band.
 PROFILE_MIN_BATTER_PA = 300
@@ -238,17 +245,25 @@ class EventTable:
         pitcher: Ability = AVERAGE,
         pairs: PairLookup | None = None,
         batters_faced: int | None = None,
+        finish_inning: bool = False,
     ) -> dict[End, float]:
         """Distribution of (outs, bases, runs) after the given batters have batted.
 
         The half inning may end before the lineup is used up; a third out is
         absorbing. ``batters_faced`` is how many batters the pitcher has faced
         this game before the first of these; when known, each plate appearance
-        is adjusted for the pitcher's trip through the order.
+        is adjusted for the pitcher's trip through the order. With
+        ``finish_inning``, league-average batters follow the lineup until the
+        half inning is over.
         """
 
         current: dict[End, float] = {(outs, bases, 0): 1.0}
-        for i, batter in enumerate(lineup):
+        order = list(lineup)
+        if finish_inning:
+            order += [AVERAGE] * MAX_EXTRA_BATTERS
+        for i, batter in enumerate(order):
+            if i >= len(lineup) and sum(p for (o, _, _), p in current.items() if o < 3) < UNFINISHED:
+                break
             pair = self._multipliers(
                 pairs(batter, pitcher) if pairs else None,
                 None if batters_faced is None else batters_faced + i,

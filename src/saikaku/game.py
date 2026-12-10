@@ -509,6 +509,9 @@ def score_game(
         chosen, alternative = TACTIC_NAMES[ev.chosen], TACTIC_NAMES[ev.alternative]
         share = -ev.pitching_change if declined else ev.pitching_change
         detail = f"うち次の回の投手交代 {share:+.1f}pt" if ev.pitching_change else ""
+        if ev.next_inning:
+            ahead = -ev.next_inning if declined else ev.next_inning
+            detail = f"うち次の回 {ahead:+.1f}pt"
         if bunt_odds != 1.0:
             detail = f"打者の足を反映（バントで生きる見込み ×{bunt_odds:.2f}）"
         if decision_type == "代打":
@@ -676,6 +679,7 @@ def render_report(
         "- 送りバントは、打者の盗塁・盗塁刺と、リーグ平均の盗塁・盗塁刺を書いた試合では、打者の足（出塁あたりの盗塁企図）でバントで生きる見込みを補正します。走者の足はバントと強攻の差をほとんど変えないことが過去のデータで分かったので、反映していません",
         "- 投手に代打を出す場面で「次の投手」を書くと、次の回を続投した場合と代わった投手の場合の差も代打の損得に含めます（相手打者は平均として計算）",
         "- 試合経過を書いた試合では、判断より前のその日の打席結果（当日の調子）も反映します。ただし過去のデータでは当日の調子は次の打席をほとんど当てないため、効きはごく小さくなります",
+        "- 継投・続投は、いまの投手（代わった投手）がその回の最後まで投げるとして計算し、さらに次の回も同じ投手が投げる見込み（MLBの実例で、回と交代の仕方ごとの割合）の分だけ次の回の差も含めます。次の回の相手打者は平均として計算します",
         "- 「投手の打者数」を書いた場面では、投手が打順の何巡目に当たっているか（疲れ・慣れ）も反映しています。継投で出てくる投手は投げ始めとして扱います",
         "- 得点の起こりやすさはMLB 2022〜2024年（Retrosheet）から推定しており、NPBの得点環境との差は補正していません",
         f"- 「互角」は差が±{EVEN_MARGIN}pt未満のもの（表示上の区切りで、統計的な基準ではありません）",

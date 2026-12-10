@@ -79,6 +79,9 @@ class Play:
     #: Runners who tried to steal on this row, alone or during a plate
     #: appearance; with times on first, a measure of a player's speed.
     stealers: tuple[str, ...] = ()
+    inning: int = 0
+    #: True in the top half (the home team in the field).
+    top: bool = True
 
 
 def _occupied(value: str) -> bool:
@@ -191,6 +194,8 @@ def _to_play(row: dict[str, str]) -> Play:
         pit_hand=row.get("pithand", ""),
         batter_safe=bunt_attempt and _batter_safe(row),
         stealers=_stealers(row),
+        inning=int(row.get("inning") or 0),
+        top=row.get("top_bot", "0").strip() != "1",
     )
 
 

@@ -26,7 +26,7 @@ from .abilities import (
     batter_ability,
     pitcher_ability,
 )
-from .events import LINEUP_DEPTH, EventTable
+from .events import LINEUP_DEPTH, MAX_EXTRA_BATTERS, UNFINISHED, EventTable
 from .model import GameState, WinProbabilityModel
 from .retrosheet import ATTRIBUTION
 from .tactics import (
@@ -129,7 +129,8 @@ def _reference(model: WinProbabilityModel, table: TacticTable, events: EventTabl
         records = tuple(
             (*roles[key], StatLine(**line)) for key, line in players.get("h2h", {}).items()
         )
-        matchup = Matchup(lineup, pitcher, pinch_hitter, reliever, records)
+        # The demo leaves out who pitches the next inning (see the template).
+        matchup = Matchup(lineup, pitcher, pinch_hitter, reliever, records, next_inning=False)
         ev = evaluate(name, state, model, table, events, matchup)
         cases.append({
             "type": name,
@@ -156,6 +157,8 @@ def build_data(model: WinProbabilityModel, table: TacticTable, events: EventTabl
         "maxDiff": MAX_DIFF,
         "innings": len(INNINGS),
         "depth": LINEUP_DEPTH,
+        "unfinished": UNFINISHED,
+        "maxExtraBatters": MAX_EXTRA_BATTERS,
         "minSamples": MIN_SAMPLES,
         "wp": wp,
         "homeWin": home_win,

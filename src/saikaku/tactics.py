@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Callable, Iterable
 
 from .abilities import AVERAGE, Ability, StatLine
-from .events import LINEUP_DEPTH, EventTable, PairLookup
+from .events import LINEUP_DEPTH, MAX_EXTRA_BATTERS, UNFINISHED, EventTable, PairLookup
 from .model import GameState, WinProbabilityModel
 from .retrosheet import Play
 from .runs import base_index, state_key
@@ -50,6 +50,8 @@ ESTIMATED = ("bunt", "steal2", "steal3")
 STEALS = ("steal2", "steal3")
 #: The bunts, among ``bunt``, on which the batter reached base or scored.
 BUNT_SAFE = "bunt_safe"
+#: Cases at the overall rate that steady an inning's comeback rate.
+COMEBACK_PSEUDO = 20
 
 
 def _always(outs: int, bases: int) -> bool:
@@ -109,6 +111,8 @@ class Matchup:
     pitcher_change: PitcherChange | None = None
     #: Odds multiplier for a bunting batter reaching base (TacticTable.bunt_odds).
     bunt_odds: float = 1.0
+    #: For a pitching change, also weigh who pitches the team's next inning.
+    next_inning: bool = True
 
     def pair_lookup(self, events: EventTable) -> PairLookup | None:
         if not self.head_to_head:
@@ -146,6 +150,9 @@ class TacticTable:
     #: (slope on the log of his speed relative to the league, pseudo
     #: opportunities at the league rate). None leaves bunts unadjusted.
     bunt_speed: tuple[float, float] | None = None
+    #: How often a pitcher comes back out for his team's next inning:
+    #: {"relief_mid" | "relief_start" | "kept": {inning: [cases, came back]}}.
+    comebacks: dict[str, dict[int, list[int]]] | None = None
 
     @classmethod
     def from_plays(cls, plays: Iterable[Play], source: str = "") -> "TacticTable":
@@ -154,8 +161,10 @@ class TacticTable:
         }
         runners: dict[tuple[str, str], list[int]] = defaultdict(lambda: [0, 0])
         speed = SpeedRecords()
+        pitching = PitchingRecords()
         for play in plays:
             speed.add(play)
+            pitching.add(play)
             tactic = classify(play)
             if tactic not in ESTIMATED:
                 continue
@@ -168,7 +177,26 @@ class TacticTable:
             if tactic in STEALS and play.runner:
                 record = runners[(play.season, play.runner)]
                 record[0 if t.outs_post == t.outs_pre else 1] += 1
-        return cls(counts, source, measure_runner_pseudo(runners), speed.measure_bunts())
+        return cls(
+            counts, source, measure_runner_pseudo(runners), speed.measure_bunts(),
+            pitching.comebacks(),
+        )
+
+    def comeback(self, kind: str, inning: int) -> float:
+        """Chance that the pitcher pitches his team's next inning too (0 if unknown).
+
+        ``kind`` is ``relief_mid`` or ``relief_start`` for a pitcher brought in
+        during or at the start of ``inning``, ``kept`` for one left in who
+        finishes it. Innings past the ninth count as the ninth.
+        """
+
+        by_inning = (self.comebacks or {}).get(kind)
+        if not by_inning:
+            return 0.0
+        cases = sum(n for n, _ in by_inning.values())
+        overall = sum(y for _, y in by_inning.values()) / max(cases, 1)
+        n, came_back = by_inning.get(min(inning, 9), (0, 0))
+        return (came_back + COMEBACK_PSEUDO * overall) / (n + COMEBACK_PSEUDO)
 
     def samples(self, tactic: str, outs: int, bases: int) -> int:
         if tactic not in self.counts:
@@ -265,6 +293,7 @@ class TacticTable:
                 "source": self.source,
                 "runner_pseudo": self.runner_pseudo,
                 "bunt_speed": self.bunt_speed,
+                "comebacks": self.comebacks,
                 "tactics": {
                     tactic: {
                         state_key(*state): [[o, b, r, n] for (o, b, r), n in sorted(c.items())]
@@ -288,9 +317,12 @@ class TacticTable:
                 state = (int(outs), base_index(tuple(char == "1" for char in mask)))
                 counts[tactic][state] = Counter({(o, b, r): n for o, b, r, n in rows})
         speed = raw.get("bunt_speed")
+        comebacks = raw.get("comebacks")
+        if comebacks:
+            comebacks = {k: {int(i): v for i, v in by.items()} for k, by in comebacks.items()}
         return cls(
             counts, raw.get("source", ""), raw.get("runner_pseudo", 20.0),
-            tuple(speed) if speed else None,
+            tuple(speed) if speed else None, comebacks or None,
         )
 
     @classmethod
@@ -344,16 +376,88 @@ def expected_probability(
 ) -> float:
     """The batting team's win probability after ``start`` and then ``lineup``."""
 
-    total = 0.0
+    ends = end_states(start, events, lineup, pitcher, pairs, batters_faced)
+    return sum(p * model.probability(after(state, o, b, r)) for (o, b, r), p in ends.items())
+
+
+def end_states(
+    start: list[Outcome],
+    events: EventTable,
+    lineup: tuple[Ability, ...],
+    pitcher: Ability,
+    pairs: PairLookup | None = None,
+    batters_faced: int | None = None,
+) -> dict[tuple[int, int, int], float]:
+    """How the half inning ends: (outs, bases, runs from now) and its chance.
+
+    The lineup bats after ``start``, then average batters until the third out
+    (in the rare paths still going after many batters, outs are below 3).
+    """
+
+    ends: dict[tuple[int, int, int], float] = defaultdict(float)
     for o, b, r, p in start:
         if o == 3:
-            total += p * model.probability(after(state, o, b, r))
+            ends[(o, b, r)] += p
             continue
         for (o2, b2, r2), q in events.forward(
-            o, b, lineup, pitcher, pairs, batters_faced
+            o, b, lineup, pitcher, pairs, batters_faced, finish_inning=True
         ).items():
-            total += p * q * model.probability(after(state, o2, b2, r + r2))
+            ends[(o2, b2, r + r2)] += p * q
+    return dict(ends)
+
+
+def batters_left(events: EventTable, outs: int, bases: int) -> float:
+    """Expected batters still to come to the plate this half inning, on average."""
+
+    current = {(outs, bases): 1.0}
+    total = 0.0
+    for _ in range(MAX_EXTRA_BATTERS):
+        live = sum(current.values())
+        if live < UNFINISHED:
+            break
+        total += live
+        following: dict[tuple[int, int], float] = defaultdict(float)
+        for (o, b), p in current.items():
+            for (o2, b2, _), q in events.pa_outcomes(o, b).items():
+                if o2 < 3:
+                    following[(o2, b2)] += p * q
+        current = following
     return total
+
+
+def next_inning_value(
+    model: WinProbabilityModel,
+    state: GameState,
+    ends: dict[tuple[int, int, int], float],
+    events: EventTable,
+    pitcher: Ability,
+    batters_faced: int | None,
+) -> float:
+    """What it is worth to the batting team that ``pitcher`` works the fielding
+    team's next inning, rather than a league-average pitcher.
+
+    Evaluated over how this half inning ends; the half in between is average.
+    The opponent's batters there are unknown and taken as league average.
+    """
+
+    def runs(who: Ability, faced: int | None) -> tuple[float, ...]:
+        half = events.forward(0, 0, (), who, None, faced, finish_inning=True)
+        out = [0.0] * (model.runs.max_runs + 1)
+        for (_, _, r), p in half.items():
+            out[min(r, model.runs.max_runs)] += p
+        total = sum(out)
+        return tuple(p / total for p in out)
+
+    special, average = runs(pitcher, batters_faced), runs(AVERAGE, None)
+    value = 0.0
+    for (o, b, r), p in ends.items():
+        if o != 3:
+            continue
+        end = after(state, o, b, r)
+        value += p * (
+            model.probability_with_half(end, special) - model.probability_with_half(end, average)
+        )
+    return value
 
 
 @dataclass(frozen=True)
@@ -369,6 +473,9 @@ class Evaluation:
     #: Part of the chosen side's probability that comes from changing pitchers
     #: next inning (pinch hitting for the pitcher), in points.
     pitching_change: float = 0.0
+    #: For a pitching change, the part of the value that comes from who
+    #: pitches the next inning, in points (already in the probabilities).
+    next_inning: float = 0.0
 
     @property
     def value(self) -> float:
@@ -427,6 +534,25 @@ def evaluate(
     alternative = expected_probability(
         model, state, stay, events, current, matchup.pitcher, pairs, faced
     )
+    next_inning = 0.0
+    if kind.chosen == "relief" and matchup.next_inning and table.comebacks:
+        # Each pitcher may come back out next inning; otherwise someone else
+        # does, the same in both cases, which cancels.
+        left = batters_left(events, state.outs, bases)
+        arrival = "relief_start" if state.outs == 0 and bases == 0 else "relief_mid"
+        reliever_back = table.comeback(arrival, state.inning) * next_inning_value(
+            model, state,
+            end_states(chosen_start, events, chosen_lineup, chosen_pitcher, pairs, chosen_faced),
+            events, chosen_pitcher, None if chosen_faced is None else round(left),
+        )
+        kept_back = table.comeback("kept", state.inning) * next_inning_value(
+            model, state,
+            end_states(stay, events, current, matchup.pitcher, pairs, faced),
+            events, matchup.pitcher, None if faced is None else faced + round(left),
+        )
+        chosen += reliever_back
+        alternative += kept_back
+        next_inning = (reliever_back - kept_back) * (1 if kind.by_offense else -1)
     change = 0.0
     if kind.chosen == "pinch" and matchup.pitcher_change is not None:
         change = next_inning_pitching_gain(model, state, events, matchup.pitcher_change)
@@ -440,6 +566,7 @@ def evaluate(
         chosen_samples=table.samples(kind.chosen, state.outs, bases),
         alternative_samples=events.samples(state.outs, bases),
         pitching_change=change * 100,
+        next_inning=next_inning * 100,
     )
 
 
@@ -583,3 +710,50 @@ class SpeedRecords:
         if best is None or best[1] == 0:
             return None
         return best[1], best[2]
+
+
+class PitchingRecords:
+    """Who pitched each plate appearance, to see who comes back next inning."""
+
+    def __init__(self) -> None:
+        #: (game, top) -> inning -> pitchers of its plate appearances, in order.
+        self.innings: dict[tuple[str, bool], dict[int, list[str]]] = defaultdict(dict)
+
+    def add(self, play: Play) -> None:
+        if play.plate_appearance and play.pitcher and play.inning:
+            by_inning = self.innings[(play.game, play.top)]
+            by_inning.setdefault(play.inning, []).append(play.pitcher)
+
+    def comebacks(self) -> dict[str, dict[int, list[int]]] | None:
+        """[cases, came back] per inning for relievers brought in and pitchers kept.
+
+        A reliever came in when the pitcher changed from the previous plate
+        appearance (at the start of an inning or during it); a kept pitcher is
+        the one who pitched the inning's last plate appearance. Each counts
+        only when his team took the field again the next inning, and came back
+        if he pitched its first plate appearance.
+        """
+
+        found: dict[str, dict[int, list[int]]] = {
+            kind: defaultdict(lambda: [0, 0]) for kind in ("relief_mid", "relief_start", "kept")
+        }
+        for by_inning in self.innings.values():
+            previous = None
+            for inning in sorted(by_inning):
+                pitchers = by_inning[inning]
+                following = by_inning.get(inning + 1)
+                for i, pitcher in enumerate(pitchers):
+                    before = pitchers[i - 1] if i else previous
+                    if before is not None and pitcher != before and following:
+                        kind = "relief_mid" if i else "relief_start"
+                        record = found[kind][min(inning, 9)]
+                        record[0] += 1
+                        record[1] += following[0] == pitcher
+                if following:
+                    record = found["kept"][min(inning, 9)]
+                    record[0] += 1
+                    record[1] += following[0] == pitchers[-1]
+                previous = pitchers[-1]
+        if not any(found.values()):
+            return None
+        return {kind: dict(sorted(by.items())) for kind, by in found.items()}

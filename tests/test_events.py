@@ -150,3 +150,17 @@ def test_fatigue_measurement_recovers_a_planted_effect():
     fatigue = measure_fatigue(plays, batters, pitchers, league, {})
 
     assert fatigue["3"]["HR"] == pytest.approx(2 * fatigue["1"]["HR"], rel=0.01)
+
+
+def test_finishing_the_inning_ends_every_path_with_the_same_pitcher(events):
+    ace = Ability({**{e: 1.0 for e in EVENTS}, "K": 1.6, "BB": 0.6, "HR": 0.5}, "ace")
+
+    ends = events.forward(0, 0, (AVERAGE,), ace, finish_inning=True)
+    short = events.forward(0, 0, (AVERAGE,), ace)
+
+    assert sum(ends.values()) == pytest.approx(1.0)
+    assert sum(p for (o, _, _), p in ends.items() if o == 3) > 0.999999
+    assert sum(p for (o, _, _), p in short.items() if o == 3) < 0.01
+    average = events.forward(0, 0, (), AVERAGE, finish_inning=True)
+    runs = lambda d: sum(r * p for (_, _, r), p in d.items())
+    assert runs(events.forward(0, 0, (), ace, finish_inning=True)) < runs(average)
