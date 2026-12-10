@@ -246,3 +246,64 @@ def test_pinch_hitting_for_a_tired_starter_gains_a_fresh_pitcher(model, events):
 
 
 WEAK_PITCHER = Ability({**{e: 1.0 for e in EVENTS}, "K": 0.6, "BB": 1.5, "HR": 1.6}, "weak pitcher")
+
+
+SPEEDY = table_with(bunt={(0, 1): {(1, 2, 0): 60, (0, 3, 0): 40}})
+SPEEDY.counts["bunt_safe"] = {(0, 1): Counter({(0, 3, 0): 40})}
+SPEEDY = TacticTable(SPEEDY.counts, bunt_speed=(0.15, 2.0))
+
+
+def test_bunt_odds_follow_the_batters_speed_against_the_league():
+    league = (100, 1000)
+
+    assert SPEEDY.bunt_odds(None, league) == 1.0
+    assert SPEEDY.bunt_odds((10, 100), None) == 1.0
+    assert SPEEDY.bunt_odds((10, 100), league) == pytest.approx(1.0)
+    assert SPEEDY.bunt_odds((30, 100), league) > 1.1
+    assert SPEEDY.bunt_odds((0, 150), league) < 0.6
+    assert TacticTable(SPEEDY.counts).bunt_odds((30, 100), league) == 1.0
+
+
+def test_a_fast_bunter_reaches_more_often_and_the_bunt_is_worth_more(model, events):
+    safe = {o: TacticTable.outcomes(SPEEDY, "bunt", 0, 1, bunt_odds=o) for o in (0.5, 1.0, 2.0)}
+    reach = {o: sum(p for out, _, _, p in rows if out == 0) for o, rows in safe.items()}
+
+    assert reach[1.0] == pytest.approx(0.4)
+    assert reach[2.0] == pytest.approx(80 / 140)
+    assert reach[0.5] < reach[1.0] < reach[2.0]
+    slow, fast = (
+        evaluate("送りバント", state(), model, SPEEDY, events, Matchup(bunt_odds=o)).value
+        for o in (0.5, 2.0)
+    )
+    assert fast > slow
+
+
+def test_bunt_speed_survives_json():
+    again = TacticTable.from_json(SPEEDY.to_json())
+
+    assert again.bunt_speed == (0.15, 2.0)
+    assert again.counts["bunt_safe"] == SPEEDY.counts["bunt_safe"]
+
+
+def test_speed_measurement_finds_an_effect_only_when_there_is_one():
+    import random
+
+    from saikaku.tactics import SpeedRecords
+
+    def records(effect: bool) -> SpeedRecords:
+        rng = random.Random(5)
+        speed = SpeedRecords()
+        for i in range(300):
+            fast = i % 2 == 0
+            player = f"p{i}"
+            for season in ("2023", "2024"):
+                speed.chances[(season, player)] = 60
+                speed.attempts[(season, player)] = 20 if fast else 1
+                for _ in range(4):
+                    p = (0.55 if fast else 0.15) if effect else 0.35
+                    speed.bunts.append((season, player, (0, 1), rng.random() < p))
+        return speed
+
+    assert records(True).measure_bunts()[0] > 0.3
+    found = records(False).measure_bunts()
+    assert found is None or found[0] < 0.1

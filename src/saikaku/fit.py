@@ -50,6 +50,10 @@ def main() -> None:
     print(f"{table.total()} transitions -> {args.out_dir}")
     for tactic, by_state in tactics.counts.items():
         print(f"  {tactic}: {sum(sum(c.values()) for c in by_state.values())} plays")
+    if tactics.bunt_speed:
+        slope, pseudo = tactics.bunt_speed
+        print(f"  バントと打者の足: 傾き {slope:.3f} / 寄せ {pseudo:.1f}出塁"
+              f"（企図率がリーグの2倍なら生きるオッズ ×{2 ** slope:.2f}）")
     print(run_expectancy_table(runs))
     for role, profiles in (("打者", events.batter_profiles), ("投手", events.pitcher_profiles)):
         for ability in profiles:

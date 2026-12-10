@@ -83,3 +83,19 @@ def test_steal_attempts_record_the_runner(tmp_path):
     plays = list(read_plays(write_csv(tmp_path / "p.csv", rows=rows, header=header)))
 
     assert [p.runner for p in plays] == ["fast001", "slow001", ""]
+
+
+def test_bunts_record_whether_the_batter_reached_and_steals_who_ran(tmp_path):
+    header = HEADER + ",pa,bunt,batter,run_b,sb2,cs2,sb3,cs3"
+    rows = [
+        # Sacrifice: batter out, runner to second.
+        "G,1,0,0,1,a,,,,a,,0,1,1,bat1,,0,0,0,0",
+        # Bunt hit: batter on first, runner on second.
+        "G,1,0,0,0,a,,,bat2,a,,0,1,1,bat2,,0,0,0,0",
+        # A steal of third during a plate appearance still counts as an attempt.
+        "G,1,0,0,1,,c,,,,c,0,1,0,bat3,,0,0,1,0",
+    ]
+    plays = list(read_plays(write_csv(tmp_path / "p.csv", rows=rows, header=header)))
+
+    assert [p.batter_safe for p in plays] == [False, True, False]
+    assert [p.stealers for p in plays] == [(), (), ("c",)]

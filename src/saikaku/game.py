@@ -89,6 +89,8 @@ class Player:
     ability: Ability
     #: (stolen bases, caught stealing) this season, if given.
     steals: tuple[int, int] | None = None
+    #: (steal attempts, times on first by a single, walk or HBP): his speed.
+    speed: tuple[int, int] | None = None
 
 
 @dataclass(frozen=True)
@@ -127,6 +129,8 @@ class Game:
     log: tuple[LogEntry, ...] = ()
     #: League outcome rates the players' lines were compared with.
     league: Mapping[str, float] | None = None
+    #: League (steal attempts, times on first), if given.
+    league_speed: tuple[int, int] | None = None
 
     @property
     def away(self) -> str:
@@ -262,18 +266,28 @@ def _stat_line(row: Mapping[str, str], what: str) -> StatLine | None:
         raise GameFormatError(f"{what}: {error}") from None
 
 
+def speed_record(line: StatLine | None, steals: tuple[int, int] | None) -> tuple[int, int] | None:
+    """(Steal attempts, times on first by a single, walk or HBP), if both are known."""
+
+    if line is None or steals is None:
+        return None
+    singles = line.h - (line.doubles or 0) - (line.triples or 0) - line.hr
+    return (sum(steals), singles + line.bb - line.ibb + line.hbp)
+
+
 def parse_game(text: str, events: EventTable) -> Game:
     properties, sections = _split_sections(text)
     warnings: list[str] = []
 
     league = events.league
     league_rows = _table(sections.get("リーグ平均", []))
-    league_steals = None
+    league_steals = league_speed = None
     if league_rows:
         line = _stat_line(league_rows[0], "リーグ平均")
         if line is not None:
             league = league_rates(line)
         league_steals = _steals(league_rows[0], "リーグ平均")
+        league_speed = speed_record(line, league_steals)
 
     try:
         log = parse_log(_table(sections.get("試合経過", [])))
@@ -316,7 +330,8 @@ def parse_game(text: str, events: EventTable) -> Game:
             sb, cs = steals(log, name)
             season_steals = (max(season_steals[0] - sb, 0), max(season_steals[1] - cs, 0))
         players[(name, batting)] = Player(
-            name, batting, replace(ability, label=name), season_steals
+            name, batting, replace(ability, label=name), season_steals,
+            speed_record(line, season_steals),
         )
 
     head_to_head: dict[tuple[str, str], StatLine] = {}
@@ -404,7 +419,7 @@ def parse_game(text: str, events: EventTable) -> Game:
 
     return Game(
         properties, players, head_to_head, tuple(decisions),
-        tuple(dict.fromkeys(warnings)), league_steals, log, league,
+        tuple(dict.fromkeys(warnings)), league_steals, log, league, league_speed,
     )
 
 
@@ -473,8 +488,13 @@ def score_game(
             change = PitcherChange(
                 ability(row.batter, False), row.removed_faced, ability(row.next_pitcher, False)
             )
+        bunt_odds = 1.0
+        if decision_type == "送りバント":
+            bunter = game.players.get((row.batter, True))
+            bunt_odds = table.bunt_odds(bunter.speed if bunter else None, game.league_speed)
         matchup = Matchup(
-            lineup, pitcher, pinch, reliever, records, row.pitcher_faced, steal_odds, change
+            lineup, pitcher, pinch, reliever, records, row.pitcher_faced, steal_odds, change,
+            bunt_odds,
         )
 
         if decision_type in ("代打", "継投") and not row.substitute:
@@ -489,6 +509,8 @@ def score_game(
         chosen, alternative = TACTIC_NAMES[ev.chosen], TACTIC_NAMES[ev.alternative]
         share = -ev.pitching_change if declined else ev.pitching_change
         detail = f"うち次の回の投手交代 {share:+.1f}pt" if ev.pitching_change else ""
+        if bunt_odds != 1.0:
+            detail = f"打者の足を反映（バントで生きる見込み ×{bunt_odds:.2f}）"
         if decision_type == "代打":
             chosen, alternative = f"代打 {row.substitute}", f"{row.batter or '打者'}のまま"
         if decision_type == "継投":
@@ -651,6 +673,7 @@ def render_report(
         "",
         "- 勝率は両チームを平均的な戦力とし、打席の打者から3人目まではこの試合で指定した打者・投手・左右・対戦成績で計算しています",
         "- 盗塁は、リーグ平均に盗塁・盗塁刺を書いた試合ではそのリーグの成功率に、「走者名」と選手の盗塁成績を書いた場面ではその走者の成功率（リーグ平均に寄せて見積もる）に合わせています",
+        "- 送りバントは、打者の盗塁・盗塁刺と、リーグ平均の盗塁・盗塁刺を書いた試合では、打者の足（出塁あたりの盗塁企図）でバントで生きる見込みを補正します。走者の足はバントと強攻の差をほとんど変えないことが過去のデータで分かったので、反映していません",
         "- 投手に代打を出す場面で「次の投手」を書くと、次の回を続投した場合と代わった投手の場合の差も代打の損得に含めます（相手打者は平均として計算）",
         "- 試合経過を書いた試合では、判断より前のその日の打席結果（当日の調子）も反映します。ただし過去のデータでは当日の調子は次の打席をほとんど当てないため、効きはごく小さくなります",
         "- 「投手の打者数」を書いた場面では、投手が打順の何巡目に当たっているか（疲れ・慣れ）も反映しています。継投で出てくる投手は投げ始めとして扱います",

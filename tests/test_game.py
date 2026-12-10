@@ -1,3 +1,5 @@
+from collections import Counter
+
 import pytest
 
 from saikaku.abilities import EVENTS, Ability
@@ -189,3 +191,31 @@ def test_steal_columns_are_read(table):
 
     assert game.league_steals == (70, 30)
     assert game.decisions[0].runner == "甲"
+
+
+def test_a_bunters_speed_comes_from_his_steals_and_times_on_first(model, table):
+    from saikaku.tactics import TacticTable
+
+    head = "| 名前 | 区分 | 左右 | 型 | 打席 | 安打 | 二塁打 | 三塁打 | 本塁打 | 四球 | 死球 | 三振 |"
+    rule = "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |"
+    line = "| 乙 | 打 | 右 |  | 400 | 80 | 10 | 0 | 2 | 20 | 2 | 110 |"
+    league = ("\n## リーグ平均\n\n| 打席 | 安打 | 二塁打 | 三塁打 | 本塁打 | 四球 | 死球 | 三振 "
+              "| 盗塁 | 盗塁刺 |\n| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |\n"
+              "| 10000 | 2400 | 450 | 40 | 250 | 800 | 90 | 2200 | 500 | 200 |\n")
+    text = (GAME.replace(head, head + " 盗塁 | 盗塁刺 |").replace(rule, rule + " --- | --- |")
+            .replace(line, line + " 25 | 5 |")) + league
+
+    game = parse_game(text, table)
+
+    assert game.players[("乙", True)].speed == (30, 68 + 20 + 2)
+    assert game.league_speed == (700, 1660 + 800 + 90)
+    tactics = TacticTable(
+        {"bunt": {(0, 1): Counter({(1, 2, 0): 60, (0, 3, 0): 40})}, "steal2": {}, "steal3": {},
+         "bunt_safe": {(0, 1): Counter({(0, 3, 0): 40})}},
+        bunt_speed=(0.15, 2.0),
+    )
+    rows = score_game(game, model, tactics, table)
+    plain = score_game(parse_game(GAME, table), model, tactics, table)
+    assert rows[0].value > plain[0].value
+    assert rows[1].value < plain[1].value
+    assert "打者の足" in rows[0].detail

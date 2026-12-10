@@ -73,6 +73,12 @@ class Play:
     #: ``R``, ``L``, or ``B`` for a switch hitter (the side is not recorded).
     bat_hand: str = ""
     pit_hand: str = ""
+    #: For bunts: the batter reached base or scored (a bunt hit, an error, a
+    #: fielder's choice), rather than being put out.
+    batter_safe: bool = False
+    #: Runners who tried to steal on this row, alone or during a plate
+    #: appearance; with times on first, a measure of a player's speed.
+    stealers: tuple[str, ...] = ()
 
 
 def _occupied(value: str) -> bool:
@@ -136,6 +142,25 @@ def _runner(row: dict[str, str]) -> str:
     return row.get(f"br{target - 1}_pre", "").strip()
 
 
+def _stealers(row: dict[str, str]) -> tuple[str, ...]:
+    found = []
+    for base, columns in ((1, ("sb2", "cs2")), (2, ("sb3", "cs3")), (3, ("sbh", "csh"))):
+        runner = row.get(f"br{base}_pre", "").strip()
+        if runner and any(_flag(row, column) for column in columns):
+            found.append(runner)
+    return tuple(found)
+
+
+def _batter_safe(row: dict[str, str]) -> bool:
+    batter = row.get("batter", "").strip()
+    if not batter:
+        return False
+    after = {row.get(f"br{base}_post", "").strip() for base in (1, 2, 3)}
+    if int(row["outs_post"]) >= 3:
+        after = set()
+    return batter in after or row.get("run_b", "").strip() == batter
+
+
 def _to_play(row: dict[str, str]) -> Play:
     plate_appearance = _flag(row, "pa")
     bunt_attempt = plate_appearance and (
@@ -164,6 +189,8 @@ def _to_play(row: dict[str, str]) -> Play:
         runner=_runner(row),
         bat_hand=row.get("bathand", ""),
         pit_hand=row.get("pithand", ""),
+        batter_safe=bunt_attempt and _batter_safe(row),
+        stealers=_stealers(row),
     )
 
 

@@ -48,6 +48,8 @@ TACTIC_NAMES = {
 #: Tactics whose starting outcomes come from data.
 ESTIMATED = ("bunt", "steal2", "steal3")
 STEALS = ("steal2", "steal3")
+#: The bunts, among ``bunt``, on which the batter reached base or scored.
+BUNT_SAFE = "bunt_safe"
 
 
 def _always(outs: int, bases: int) -> bool:
@@ -105,6 +107,8 @@ class Matchup:
     steal_odds: float = 1.0
     #: Set when the batter being hit for is the team's pitcher.
     pitcher_change: PitcherChange | None = None
+    #: Odds multiplier for a bunting batter reaching base (TacticTable.bunt_odds).
+    bunt_odds: float = 1.0
 
     def pair_lookup(self, events: EventTable) -> PairLookup | None:
         if not self.head_to_head:
@@ -138,24 +142,33 @@ class TacticTable:
     #: Pseudo attempts at the league rate that regress a runner's steal record,
     #: measured by predicting the final season from the earlier ones.
     runner_pseudo: float = 20.0
+    #: How a batter's speed moves his chance of reaching on a bunt:
+    #: (slope on the log of his speed relative to the league, pseudo
+    #: opportunities at the league rate). None leaves bunts unadjusted.
+    bunt_speed: tuple[float, float] | None = None
 
     @classmethod
     def from_plays(cls, plays: Iterable[Play], source: str = "") -> "TacticTable":
-        counts: dict[str, dict[tuple[int, int], Counter]] = {name: {} for name in ESTIMATED}
+        counts: dict[str, dict[tuple[int, int], Counter]] = {
+            name: {} for name in (*ESTIMATED, BUNT_SAFE)
+        }
         runners: dict[tuple[str, str], list[int]] = defaultdict(lambda: [0, 0])
+        speed = SpeedRecords()
         for play in plays:
+            speed.add(play)
             tactic = classify(play)
-            if tactic not in counts:
+            if tactic not in ESTIMATED:
                 continue
             t = play.transition
             bases_post = 0 if t.outs_post == 3 else t.bases_post
-            counts[tactic].setdefault((t.outs_pre, t.bases_pre), Counter())[
-                (t.outs_post, bases_post, t.runs)
-            ] += 1
+            end = (t.outs_post, bases_post, t.runs)
+            counts[tactic].setdefault((t.outs_pre, t.bases_pre), Counter())[end] += 1
+            if tactic == "bunt" and play.batter_safe:
+                counts[BUNT_SAFE].setdefault((t.outs_pre, t.bases_pre), Counter())[end] += 1
             if tactic in STEALS and play.runner:
                 record = runners[(play.season, play.runner)]
                 record[0 if t.outs_post == t.outs_pre else 1] += 1
-        return cls(counts, source, measure_runner_pseudo(runners))
+        return cls(counts, source, measure_runner_pseudo(runners), speed.measure_bunts())
 
     def samples(self, tactic: str, outs: int, bases: int) -> int:
         if tactic not in self.counts:
@@ -196,8 +209,30 @@ class TacticTable:
         rate = min(max(rate, 0.01), 0.99)
         return (rate / (1 - rate)) / (base / (1 - base))
 
+    def bunt_odds(
+        self, batter: tuple[int, int] | None, league: tuple[int, int] | None
+    ) -> float:
+        """Multiplier on the odds of a bunting batter reaching base.
+
+        ``batter`` and ``league`` are (steal attempts, times on first by a
+        single, walk or hit by pitch). The batter's rate is regressed toward
+        the league's and compared with it; without both, nothing changes.
+        """
+
+        if self.bunt_speed is None or not batter or not league or min(league) <= 0:
+            return 1.0
+        slope, pseudo = self.bunt_speed
+        rate = league[0] / league[1]
+        own = (batter[0] + pseudo * rate) / (batter[1] + pseudo)
+        return math.exp(slope * math.log(own / rate))
+
     def outcomes(
-        self, tactic: str, outs: int, bases: int, steal_odds: float = 1.0
+        self,
+        tactic: str,
+        outs: int,
+        bases: int,
+        steal_odds: float = 1.0,
+        bunt_odds: float = 1.0,
     ) -> list[Outcome]:
         if tactic == "stay":
             return [(outs, bases, 0, 1.0)]
@@ -213,6 +248,11 @@ class TacticTable:
             end: n * (steal_odds if tactic in STEALS and end[0] == outs else 1.0)
             for end, n in counter.items()
         }
+        if tactic == "bunt" and bunt_odds != 1.0:
+            safe = self.counts.get(BUNT_SAFE, {}).get((outs, bases), Counter())
+            weights = {
+                end: n + safe[end] * (bunt_odds - 1.0) for end, n in counter.items()
+            }
         weight = sum(weights.values())
         return sorted(
             ((o, b, r, w / weight) for (o, b, r), w in weights.items()),
@@ -224,6 +264,7 @@ class TacticTable:
             {
                 "source": self.source,
                 "runner_pseudo": self.runner_pseudo,
+                "bunt_speed": self.bunt_speed,
                 "tactics": {
                     tactic: {
                         state_key(*state): [[o, b, r, n] for (o, b, r), n in sorted(c.items())]
@@ -246,7 +287,11 @@ class TacticTable:
                 outs, mask = key.split("-")
                 state = (int(outs), base_index(tuple(char == "1" for char in mask)))
                 counts[tactic][state] = Counter({(o, b, r): n for o, b, r, n in rows})
-        return cls(counts, raw.get("source", ""), raw.get("runner_pseudo", 20.0))
+        speed = raw.get("bunt_speed")
+        return cls(
+            counts, raw.get("source", ""), raw.get("runner_pseudo", 20.0),
+            tuple(speed) if speed else None,
+        )
 
     @classmethod
     def load(cls, path: str | Path = DEFAULT_TACTICS) -> "TacticTable":
@@ -359,7 +404,9 @@ def evaluate(
         chosen_lineup = current
     chosen_pitcher = matchup.reliever if kind.chosen == "relief" else matchup.pitcher
     if kind.chosen in ESTIMATED or kind.chosen == "ibb":
-        chosen_start = table.outcomes(kind.chosen, state.outs, bases, matchup.steal_odds)
+        chosen_start = table.outcomes(
+            kind.chosen, state.outs, bases, matchup.steal_odds, matchup.bunt_odds
+        )
     else:
         chosen_start = stay
 
@@ -454,3 +501,85 @@ def measure_runner_pseudo(runners: dict[tuple[str, str], list[int]]) -> float:
 
     candidates = [2 ** (i / 4) for i in range(0, 41)]  # 1 .. 1024
     return min(candidates, key=loss)
+
+
+class SpeedRecords:
+    """What the data says about speed: steal attempts per time on first.
+
+    A batter's steal attempts per single, walk or hit by pitch stands for his
+    speed. Bunts are kept with the batter's season and whether he reached.
+    """
+
+    def __init__(self) -> None:
+        self.attempts: Counter[tuple[str, str]] = Counter()
+        self.chances: Counter[tuple[str, str]] = Counter()
+        self.bunts: list[tuple[str, str, tuple[int, int], bool]] = []
+
+    def add(self, play: Play) -> None:
+        for runner in play.stealers:
+            self.attempts[(play.season, runner)] += 1
+        if play.event in ("1B", "BB") and play.batter:
+            self.chances[(play.season, play.batter)] += 1
+        t = play.transition
+        if play.bunt_attempt and play.batter and t.outs_pre < 2 and t.bases_pre:
+            self.bunts.append(
+                (play.season, play.batter, (t.outs_pre, t.bases_pre), play.batter_safe)
+            )
+
+    def speed(self, seasons: set[str], pseudo: float) -> Callable[[str], float]:
+        """log(player's regressed rate / league rate), from the given seasons."""
+
+        attempts: Counter[str] = Counter()
+        chances: Counter[str] = Counter()
+        for (season, player), n in self.attempts.items():
+            if season in seasons:
+                attempts[player] += n
+        for (season, player), n in self.chances.items():
+            if season in seasons:
+                chances[player] += n
+        league = sum(attempts.values()) / max(sum(chances.values()), 1)
+        if league <= 0:
+            return lambda player: 0.0
+        return lambda player: math.log(
+            (attempts[player] + pseudo * league) / (chances[player] + pseudo) / league
+        )
+
+    def measure_bunts(self) -> tuple[float, float] | None:
+        """Fit how speed moves a bunter's chance of reaching, out of sample.
+
+        Each season's bunts after the first are predicted from the batter's
+        speed in the seasons before it, with the reach rate per base-out state
+        held fixed; the slope and the regression that predict best win.
+        """
+
+        seasons = sorted({season for season, *_ in self.bunts})
+        if len(seasons) < 2:
+            return None
+        states: dict[tuple[int, int], list[int]] = defaultdict(lambda: [0, 0])
+        for _, _, state, safe in self.bunts:
+            states[state][0] += 1
+            states[state][1] += safe
+        overall = sum(s for _, s in states.values()) / len(self.bunts)
+        base = {k: (s + 10 * overall) / (n + 10) for k, (n, s) in states.items()}
+
+        best: tuple[float, float, float] | None = None
+        for pseudo in (2 ** (i / 2) for i in range(0, 13)):  # 1 .. 64
+            speeds = {
+                s: self.speed(set(seasons[:i]), pseudo) for i, s in enumerate(seasons) if i
+            }
+            cases = [
+                (base[state], speeds[season](batter), safe)
+                for season, batter, state, safe in self.bunts
+                if season in speeds
+            ]
+            for slope in (i / 40 for i in range(0, 41)):  # 0 .. 1
+                total = 0.0
+                for p0, z, safe in cases:
+                    odds = p0 / (1 - p0) * math.exp(slope * z)
+                    p = odds / (1 + odds)
+                    total += math.log(p if safe else 1 - p)
+                if best is None or total > best[0]:
+                    best = (total, slope, pseudo)
+        if best is None or best[1] == 0:
+            return None
+        return best[1], best[2]
