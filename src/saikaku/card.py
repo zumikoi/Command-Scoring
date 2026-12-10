@@ -158,11 +158,14 @@ def key_decisions(rows: list[ScoredRow], limit: int = KEY_DECISIONS) -> list[Sco
 NOTE_LINE = "※結果ではなく判断した時点の勝率で評価"
 
 
-def post_text(game: Game, rows: list[ScoredRow], turning_play: str = "") -> str:
+def post_text(
+    game: Game, rows: list[ScoredRow], turning_play: str = "", season: str = ""
+) -> str:
     """The fixed-format post body, kept within X's length limit.
 
     ``turning_play`` is the play that swung win probability most (from the
-    game log), shown as 山場 when it fits.
+    game log), shown as 山場 when it fits. ``season`` is the season-to-date
+    line (``season.season_line``), shown under the game's points when it fits.
     """
 
     date = game.properties.get("日付", "")
@@ -177,6 +180,8 @@ def post_text(game: Game, rows: list[ScoredRow], turning_play: str = "") -> str:
         f"【采配採点】{date} {result}".strip(),
         "采配点 " + "／".join(f"{t.team} {t.total:+.1f}" for t in totals),
     ]
+    if season:
+        lines.append(season)
     keys = key_decisions(rows)
     if keys:
         turning = max(keys, key=lambda r: abs(r.value))
@@ -192,7 +197,7 @@ def post_text(game: Game, rows: list[ScoredRow], turning_play: str = "") -> str:
     lines.append(NOTE_LINE)
     lines.append("#采配採点")
     # Drop the least essential lines until it fits.
-    for optional in (NOTE_LINE, turning):
+    for optional in (NOTE_LINE, turning, season):
         if weighted_length("\n".join(lines)) <= POST_LIMIT:
             break
         if optional in lines:
@@ -487,6 +492,7 @@ def write_post(
     rows: list[ScoredRow],
     extra_images: list[Path] = (),
     turning_play: str = "",
+    season: str = "",
 ) -> tuple[list[Path], str]:
     """Write ``<note>_1.png`` (``_2.png``) and ``<note>_投稿文.txt`` next to a note.
 
@@ -503,7 +509,7 @@ def write_post(
         image.save(out, optimize=True)
         written.append(out)
     written += [image for image in extra_images if image]
-    text = post_text(game, rows, turning_play)
+    text = post_text(game, rows, turning_play, season)
     path.with_name(f"{path.stem}_投稿文.txt").write_text(text + "\n", encoding="utf-8")
     return written, text
 

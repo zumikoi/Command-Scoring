@@ -695,6 +695,22 @@ def win_probability_section(
             chart, turning)
 
 
+def season_to_date(
+    path: Path, game: Game, model: WinProbabilityModel, events: EventTable
+) -> str:
+    """今季の中日 +x.xpt（n試合）, over this folder's notes up to this game."""
+
+    from .season import game_notes, load_season, note_date, season_line
+
+    day = note_date(path)
+    team = winprob.DEFAULT_FOCUS
+    if day is None or team not in (game.away, game.home):
+        return ""
+    notes = game_notes(path.parent, day.year, day)
+    games, _ = load_season(notes, team, model, TacticTable.load(), events)
+    return season_line(games, team)
+
+
 def main() -> None:
     if len(sys.argv) != 2:
         raise SystemExit("usage: python -m saikaku.game <試合ノート.md>")
@@ -707,6 +723,7 @@ def main() -> None:
     model = WinProbabilityModel.load_default()
     rows = score_game(game, model, TacticTable.load(), events)
     extra, chart, turning = win_probability_section(path, game, rows, model)
+    season = season_to_date(path, game, model, events)
     images, post = [], ""
     try:
         from .card import write_post
@@ -714,7 +731,9 @@ def main() -> None:
         pass
     else:
         try:
-            images, post = write_post(path, game, rows, [chart] if chart else [], turning)
+            images, post = write_post(
+                path, game, rows, [chart] if chart else [], turning, season
+            )
         except SystemExit as error:  # Pillow or a font is missing: report only
             print(f"投稿用の画像は作れませんでした: {error}")
     out = path.with_name(f"{path.stem}_採点.md")

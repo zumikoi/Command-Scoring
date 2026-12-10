@@ -4,7 +4,7 @@
 
 ## ゴール
 
-当面は**中日の試合だけ**（2026-10-16 決定）。NPBの**特定の試合の、特定の場面の判断**を、その時点の勝利確率で1つずつ採点し、試合ごとに監督（チーム）の采配点を出す。一般論の分析が目的ではない（2026-10-09 ユーザーの言葉）。できる範囲でやる。
+当面は**中日の試合だけ**（2026-10-16 決定）。シーズンが始まったら**Xで毎日更新する**（2026-12-10 決定、投稿は手動）。NPBの**特定の試合の、特定の場面の判断**を、その時点の勝利確率で1つずつ採点し、試合ごとに監督（チーム）の采配点を出す。一般論の分析が目的ではない（2026-10-09 ユーザーの言葉）。できる範囲でやる。
 
 ## 守ること
 
@@ -28,6 +28,7 @@
 | `src/saikaku/gamelog.py` | 試合ノートの「試合経過」：判断前の当日成績、投手の打者数、試合後の成績からこの試合を差し引く |
 | `src/saikaku/winprob.py` | 試合経過（プレー後のアウト・走者・得点）からプレーごとの勝率、山場、選手のWPA、推移グラフ `〜_勝率.png` |
 | `src/saikaku/game.py` | **主な入口。** 試合ノート（Obsidianの表）を読み、判断ごとに採点してチーム合計のレポート `〜_採点.md` を書く |
+| `src/saikaku/season.py` | フォルダ内の試合ノートを全部採点し直して中日のシーズン集計 `_集計_<年>.md` を書く。投稿本文の「今季の中日」の行もここ |
 | `src/saikaku/card.py` | X投稿用の画像（原則1枚）と定型本文。書式の決まりは `POST_FORMAT.md`。game から自動で呼ばれる |
 | `試合/` | ユーザーの試合ノート置き場。テンプレート以外は git 対象外 |
 | `src/saikaku/decisions.py`, `cli.py`, `report.py` | 采配1件の採点と表示（JSON入力） |
@@ -46,6 +47,7 @@
 $env:PYTHONPATH = "src"
 python -m saikaku.fit "$env:LOCALAPPDATA\Saikaku\retrosheet\2024plays.zip"
 python -m saikaku.game samples/game.md
+python -m saikaku.season 試合 2026
 python -m saikaku.cli samples/decision.json
 python -m saikaku.demo   # プレビューは .claude/launch.json の demo
 python -m pytest

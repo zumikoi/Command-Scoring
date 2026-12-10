@@ -92,3 +92,21 @@ def test_turning_play_is_dropped_before_the_post_runs_long(scored):
 
     assert "山場" not in text
     assert weighted_length(text) <= POST_LIMIT
+
+
+def test_season_line_follows_the_game_points(scored):
+    game, rows = scored
+
+    text = post_text(game, rows, "", "今季の中日 +3.2pt（5試合）")
+
+    assert text.splitlines()[2] == "今季の中日 +3.2pt（5試合）"
+    assert weighted_length(text) <= POST_LIMIT
+
+
+def test_season_line_goes_after_the_turning_play_when_long(scored):
+    game, rows = scored
+
+    text = post_text(game, rows, "長" * 30, "今" * 200)
+
+    assert "今今" not in text and "山場" not in text
+    assert weighted_length(text) <= POST_LIMIT
